@@ -1,33 +1,30 @@
 
-name: Train POFO BOT v0.0.1
-
+name: Train POFO BOT v0.0.3
 on:
   workflow_dispatch:
-
+    inputs:
+      steps:
+        description: Training steps
+        default: '1000'
+        required: true
 jobs:
   train:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
-
+    timeout-minutes: 300
     steps:
-      - name: Download source code
-        uses: actions/checkout@v4
-
-      - name: Setup Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-
-      - name: Install dependencies
-        run: pip install -r requirements.txt
-
-      - name: Train POFO BOT
-        run: python train.py
-
-      - name: Save model
-        uses: actions/upload-artifact@v4
+      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install tokenizers
+      - run: python train.py
+        env:
+          POFO_STEPS: ${{ inputs.steps }}
+      - uses: actions/upload-artifact@v4
         with:
-          name: POFO-BOT-v0.0.1
+          name: POFO-BOT-v0.0.3
           path: |
-            **/*.pt
-            **/*.pth
+            pofo.pt
+            tokenizer.json
+            checkpoint.pt
