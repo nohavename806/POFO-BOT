@@ -6,11 +6,6 @@ from prepare import prepare
 if not Path('dialogs.json').exists(): prepare()
 torch.manual_seed(42); random.seed(42); torch.set_num_threads(min(4,os.cpu_count() or 1))
 tok=Tokenizer.from_file('tokenizer.json'); data=json.loads(Path('dialogs.json').read_text()); model=POFOBot(); opt=torch.optim.AdamW(model.parameters(),lr=0.0003)
-def encode(row):
-    ids=[]; labels=[]
-    for q,a in row:
-        p=[2]+tok.encode(q).ids+[3]; r=tok.encode(a).ids+[4]; ids+=p+r; labels += [-100]*len(p)+r
-    return ids[-257:-1],labels[-256:] if len(ids)>256 else labels[1:]
 # Shift labels by one, preserving the response-only mask.
 def encode(row):
     ids=[]; labels=[]
@@ -23,6 +18,7 @@ def loss_for(batch):
 start=0
 if Path('checkpoint.pt').exists():
     ck=torch.load('checkpoint.pt',map_location='cpu',weights_only=True); model.load_state_dict(ck['weights']); opt.load_state_dict(ck['optimizer']); start=ck['step']
+    for group in opt.param_groups: group['lr']=0.0001
 print('parameters',sum(p.numel() for p in model.parameters()),flush=True)
 for step in range(start,start+int(os.getenv('POFO_STEPS','1000'))):
     model.train(); loss=loss_for(random.choices(rows,k=8)); opt.zero_grad(); loss.backward(); torch.nn.utils.clip_grad_norm_(model.parameters(),1); opt.step()
