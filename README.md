@@ -1,4 +1,4 @@
-# POFO BOT v0.0.1
+# POFO BOT v0.0.3
 Experimental character-level causal Transformer by POFO. Trained from scratch, no external AI API. Tiny demonstration dataset; not a reliable assistant.
 
 ## Run
