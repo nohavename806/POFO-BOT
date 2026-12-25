@@ -1,0 +1,56 @@
+name: Continue POFO BOT v0.0.3
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: ID of previous successful training run
+        required: true
+      steps:
+        description: Additional training steps
+        default: '3000'
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: POFO-BOT-v0.0.3
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+
+      - run: pip install numpy tokenizers==0.21.4
+
+      - run: test -f checkpoint.pt && test -f tokenizer.json && python prepare.py && python train.py
+        env:
+          POFO_STEPS: ${{ inputs.steps }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: POFO-BOT-v0.0.3
+          path: |
+            checkpoint.pt
+            tokenizer.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: POFO-BOT-model
+          path: |
+            pofo.pt
+            tokenizer.json
