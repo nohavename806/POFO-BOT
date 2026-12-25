@@ -9,7 +9,7 @@ on:
       steps:
         default: '100'
       run_id:
-        description: Previous successful run ID
+        description: Previous run ID with checkpoint artifact
         default: ''
       resume:
         type: boolean
@@ -17,47 +17,128 @@ on:
 permissions:
   contents: read
   actions: read
+concurrency:
+  group: pofo004-training-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   train:
+    if: github.ref == 'refs/heads/v0.0.4'
     runs-on: ubuntu-latest
     timeout-minutes: 350
+    env:
+      PYTHONUNBUFFERED: '1'
+      OMP_NUM_THREADS: '4'
+      MKL_NUM_THREADS: '4'
+      RAYON_NUM_THREADS: '2'
+      HF_HUB_DISABLE_XET: '1'
+      HF_HUB_DISABLE_PROGRESS_BARS: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: |
-          pip install torch --index-url https://download.pytorch.org/whl/cpu
-          pip install tokenizers==0.21.4 'datasets>=3.2,<5'
+      - name: Validate inputs
+        env:
+          PHASE: ${{ inputs.phase }}
+          STEPS: ${{ inputs.steps }}
+          RUN_ID: ${{ inputs.run_id }}
+          RESUME: ${{ inputs.resume }}
+        run: |
+          [[ "$STEPS" =~ ^[1-9][0-9]*$ ]]
+          if [[ -n "$RUN_ID" ]]; then [[ "$RUN_ID" =~ ^[0-9]+$ ]]; fi
+          if [[ "$RESUME" == true || "$PHASE" == dialogue ]]; then test -n "$RUN_ID"; fi
+      - name: Install pinned CPU dependencies
+        run: |
+          python -m pip install --no-cache-dir torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --no-cache-dir -r requirements.txt
+          python -m pip check
+          python -c "import sys, importlib.metadata as m; print(sys.version); print({p: m.version(p) for p in ('torch','numpy','pyarrow','datasets','tokenizers','huggingface-hub','fsspec')})"
+          free -h
+          df -h .
+      - name: Architecture and syntax checks
+        run: |
+          python -m py_compile prepare_data.py prepare_tokenizer.py model.py train.py chat.py
+          python model.py
       - if: inputs.run_id != ''
         uses: actions/download-artifact@v4
         with:
           name: pofo004-checkpoint
           run-id: ${{ inputs.run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
-      - run: |
-          python prepare_data.py
-          if [ ! -f tokenizer.json ]; then python prepare_tokenizer.py data/corpus; fi
-      - env:
+          path: previous
+      - name: Prepare bilingual dataset
+        run: python prepare_data.py
+      - name: Prepare or restore tokenizer
+        run: |
+          if [ -d previous ]; then
+            test -s previous/checkpoint.pt
+            cp previous/tokenizer.json tokenizer.json
+          else
+            python prepare_tokenizer.py data/corpus --vocab 100000
+          fi
+          python -c "from prepare_tokenizer import verify; from tokenizers import Tokenizer; verify(Tokenizer.from_file('tokenizer.json'), 100000); print('Tokenizer verified: 100000 tokens')"
+      - name: Train full model
+        id: train
+        env:
           PHASE: ${{ inputs.phase }}
           STEPS: ${{ inputs.steps }}
           RESUME: ${{ inputs.resume }}
         run: |
           args=()
-          if [ -f checkpoint.pt ]; then
-            if [ "$RESUME" = true ]; then args+=(--resume checkpoint.pt); else args+=(--init checkpoint.pt); fi
-          elif [ "$PHASE" = dialogue ]; then exit 1; fi
+          if [ -f previous/checkpoint.pt ]; then
+            if [ "$RESUME" = true ]; then args+=(--resume previous/checkpoint.pt); else args+=(--init previous/checkpoint.pt); fi
+          fi
           python train.py --phase "$PHASE" --steps "$STEPS" "${args[@]}"
-      - if: always()
+      - name: Verify weights and checkpoint
+        env:
+          STEPS: ${{ inputs.steps }}
+          PHASE: ${{ inputs.phase }}
+          RESUME: ${{ inputs.resume }}
+        run: |
+          python - <<'PY'
+          import os, hashlib, torch
+          from model import POFOBot
+          from train import FULL_CONFIG, FULL_PARAMS
+          digest = hashlib.sha256(open('tokenizer.json', 'rb').read()).hexdigest()
+          model = torch.load('model.pt', map_location='cpu', weights_only=True, mmap=True)
+          ck = torch.load('checkpoint.pt', map_location='cpu', weights_only=True, mmap=True)
+          start = 0
+          if os.environ['RESUME'] == 'true':
+              start = torch.load('previous/checkpoint.pt', map_location='cpu', weights_only=True, mmap=True)['step']
+          assert ck['phase'] == os.environ['PHASE'] and ck['step'] == start + int(os.environ['STEPS'])
+          assert ck['optimizer']['state'] and 'rng' in ck and 'torch_rng' in ck
+          assert model['config'] == ck['config'] == FULL_CONFIG
+          assert model['tokenizer_sha256'] == ck['tokenizer_sha256'] == digest
+          with torch.device('meta'):
+              expected = POFOBot(**FULL_CONFIG)
+          assert sum(p.numel() for p in expected.parameters()) == FULL_PARAMS
+          assert model['model'].keys() == ck['model'].keys() == expected.state_dict().keys()
+          for key, tensor in expected.state_dict().items():
+              assert model['model'][key].shape == ck['model'][key].shape == tensor.shape, key
+              assert torch.equal(model['model'][key], ck['model'][key]), key
+          print(f"Verified model and checkpoint at step {ck['step']}; {FULL_PARAMS} parameters")
+          PY
+      - name: Check for saved checkpoint
+        id: saved
+        if: always()
+        run: |
+          if [ -s checkpoint.pt ] && [ -s tokenizer.json ]; then echo 'ready=true' >> "$GITHUB_OUTPUT"; fi
+      - name: Upload checkpoint
+        if: always() && steps.saved.outputs.ready == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: pofo004-checkpoint
+          compression-level: 0
+          if-no-files-found: error
           path: |
             checkpoint.pt
             tokenizer.json
-      - uses: actions/upload-artifact@v4
+      - name: Upload model
+        uses: actions/upload-artifact@v4
         with:
           name: pofo004-model
+          compression-level: 0
+          if-no-files-found: error
           path: |
             model.pt
             tokenizer.json
