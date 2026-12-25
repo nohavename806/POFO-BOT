@@ -1,24 +1,15 @@
 import torch
-from pathlib import Path
+from tokenizers import Tokenizer
 from model import POFOBot
-root = Path(__file__).resolve().parent
-if not (root/'pofo.pt').exists():
-    raise SystemExit('Run python train.py first')
-ck = torch.load(root/'pofo.pt',map_location='cpu',weights_only=True)
-chars = ck['chars']; lookup = {c:i for i,c in enumerate(chars)}
-model = POFOBot(len(chars)); model.load_state_dict(ck['weights']); model.eval()
-print('POFO BOT v0.0.2 | Experimental')
+tok=Tokenizer.from_file('tokenizer.json'); model=POFOBot(); model.load_state_dict(torch.load('pofo.pt',map_location='cpu',weights_only=True)['weights']); model.eval(); history=[]
 while True:
-    prompt = input('You: ')
-    if prompt == '/exit': break
-    prefix = 'Пользователь: '+prompt+'\nPOFO BOT: '
-    x = torch.tensor([[lookup.get(c,lookup[' ']) for c in prefix]])
-    out = ''
+    q=input('You: ')
+    if q=='/exit': break
+    if q=='/reset': history=[]; continue
+    prefix=(history+[2]+tok.encode(q).ids+[3])[-192:]; out=[]
     with torch.no_grad():
-        for _ in range(100):
-            p = torch.softmax(model(x[:,-128:])[0,-1]/0.7,dim=-1)
-            nxt = p.argmax().view(1,1)
-            c = chars[nxt.item()]
-            if c=='\n': break
-            out += c; x = torch.cat((x,nxt),dim=1)
-    print('POFO BOT:',out)
+        for _ in range(64):
+            logits=model(torch.tensor([(prefix+out)[-256:]]))[0,-1]; logits[:4]=-float('inf'); logits[tok.get_vocab_size():]=-float('inf'); t=int(logits.argmax());
+            if t==4: break
+            out.append(t)
+    print('POFO BOT:',tok.decode(out)); history=(prefix+out+[4])[-192:]
