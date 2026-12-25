@@ -1,0 +1,63 @@
+name: POFO BOT 0.0.4
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        type: choice
+        options: [pretrain, dialogue]
+        default: pretrain
+      steps:
+        default: '100'
+      run_id:
+        description: Previous successful run ID
+        default: ''
+      resume:
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: read
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install tokenizers==0.21.4 'datasets>=3.2,<5'
+      - if: inputs.run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: pofo004-checkpoint
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - run: |
+          python prepare_data.py
+          if [ ! -f tokenizer.json ]; then python prepare_tokenizer.py data/corpus; fi
+      - env:
+          PHASE: ${{ inputs.phase }}
+          STEPS: ${{ inputs.steps }}
+          RESUME: ${{ inputs.resume }}
+        run: |
+          args=()
+          if [ -f checkpoint.pt ]; then
+            if [ "$RESUME" = true ]; then args+=(--resume checkpoint.pt); else args+=(--init checkpoint.pt); fi
+          elif [ "$PHASE" = dialogue ]; then exit 1; fi
+          python train.py --phase "$PHASE" --steps "$STEPS" "${args[@]}"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pofo004-checkpoint
+          path: |
+            checkpoint.pt
+            tokenizer.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pofo004-model
+          path: |
+            model.pt
+            tokenizer.json
